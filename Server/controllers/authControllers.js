@@ -24,6 +24,11 @@ const generateRefreshToken = () => {
   return crypto.randomBytes(40).toString('hex');
 };
 
+// Store only a SHA-256 hash of refresh tokens. The raw token lives solely in
+// the HTTP-only cookie, so a database leak can no longer be replayed against
+// the refresh endpoint.
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
 // Build the sanitized user object returned to the client
 const buildAuthResponse = (user) => ({
   token: generateToken(user._id),
@@ -66,9 +71,9 @@ const registerUser = asyncHandler(async (req, res) => {
     throw error;
   }
 
-  // Generate and store refresh token
+  // Generate and store refresh token (hash only)
   const refreshToken = generateRefreshToken();
-  await User.findByIdAndUpdate(user._id, { refreshToken });
+  await User.findByIdAndUpdate(user._id, { refreshToken: hashToken(refreshToken) });
 
   setRefreshCookie(res, refreshToken);
 
@@ -87,9 +92,9 @@ const loginUser = asyncHandler(async (req, res) => {
     throw new Error('Invalid email or password');
   }
 
-  // Generate and store refresh token
+  // Generate and store refresh token (hash only)
   const refreshToken = generateRefreshToken();
-  await User.findByIdAndUpdate(user._id, { refreshToken });
+  await User.findByIdAndUpdate(user._id, { refreshToken: hashToken(refreshToken) });
 
   setRefreshCookie(res, refreshToken);
 
@@ -115,8 +120,8 @@ const refreshToken = asyncHandler(async (req, res) => {
     throw new Error('No refresh token provided');
   }
 
-  // Find user with this refresh token
-  const user = await User.findOne({ refreshToken: incomingToken }).select('+refreshToken');
+  // Find user by the SHA-256 hash of the presented cookie value
+  const user = await User.findOne({ refreshToken: hashToken(incomingToken) }).select('+refreshToken');
   if (!user) {
     res.clearCookie('refreshToken', { path: '/api/auth' });
     res.status(401);
@@ -126,9 +131,9 @@ const refreshToken = asyncHandler(async (req, res) => {
   // Generate new access token
   const newAccessToken = generateToken(user._id);
 
-  // Rotate the refresh token for security
+  // Rotate the refresh token for security (store the new hash, cookie gets the raw token)
   const newRefreshToken = generateRefreshToken();
-  user.refreshToken = newRefreshToken;
+  user.refreshToken = hashToken(newRefreshToken);
   await user.save({ validateBeforeSave: false });
 
   setRefreshCookie(res, newRefreshToken);
